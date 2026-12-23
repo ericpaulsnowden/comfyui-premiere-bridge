@@ -80,10 +80,16 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
     if (node.inputs[0]) node.connect(node.inputs[0], 'A');
     if (node.inputs[4]) node.connect(node.inputs[4], 'C');
   };
+  // In a subgraph litegraph reports the unplug with the SUBGRAPH's slot.
+  const unplugInSubgraph = (node) => {
+    node.find('video_1').link = null;
+    node.onConnectionsChange?.(1, 0, false, null, { name: 'footage' });
+  };
   // Two connects in one event, e.g. a script wiring a fresh node.
   const wireTwoAtOnce = (node) => { wire('video_1', 'A')(node); wire('video_2', 'B')(node); };
   process.stdout.write(JSON.stringify({
     paste_two_around_a_gap: await run(pasteTwo),
+    unplug_in_subgraph: await run(wire('video_1', 'A'), unplugInSubgraph),
     two_at_once: await run(wireTwoAtOnce),
     paste_after_a_gap: await run(paste),
     fresh: await run(),
@@ -124,6 +130,7 @@ def outcomes(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, st
         ("replace", {"video_1": "B", "video_2": None}),
         ("paste_after_a_gap", {"video_1": None, "video_2": "B", "video_3": None}),
         ("paste_two_around_a_gap", {"video_1": "A", "video_2": None, "video_3": "C", "video_4": None}),
+        ("unplug_in_subgraph", {"video_1": None}),
         ("two_at_once", {"video_1": "A", "video_2": "B", "video_3": None}),
         ("move", {"video_1": None, "video_2": "A", "video_3": None}),
     ],

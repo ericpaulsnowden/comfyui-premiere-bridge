@@ -1274,19 +1274,14 @@ export function wireVideoInputGrowth(node) {
   }
 
   const originalOnConnectionsChange = node.onConnectionsChange
-  node.onConnectionsChange = function (type, index, isConnected, linkInfo, inputOrOutput) {
+  node.onConnectionsChange = function (type, index, isConnected) {
     let result
     if (typeof originalOnConnectionsChange === 'function') {
       result = originalOnConnectionsChange.apply(this, arguments)
     }
-    // Outputs are never named video_N (PremiereSaveTimeline's only output
-    // is `timeline_path`), and onConnectionsChange always fires on the
-    // node whose OWN slot changed (LGraphNode.ts's call sites invoke it as
-    // `this.onConnectionsChange?.(...)` / `target.onConnectionsChange?.(...)`
-    // — always the node that owns the slot) — so matching *this node's*
-    // slot by name discriminates input-side video_N changes without this
-    // file needing the NodeSlotType enum (LGraphNode.ts:623-630) at all.
-    if (!state.restoring && VIDEO_INPUT_RE.test(inputOrOutput?.name || '')) {
+    // Any change will do, whichever slot it names: inside a subgraph the
+    // slot passed for an unplugged input is the subgraph's, not `video_N`.
+    if (!state.restoring) {
       if (isConnected) converge(true)
       queueMicrotask(() => converge(false))
     }
