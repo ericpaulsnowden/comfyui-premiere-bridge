@@ -426,7 +426,10 @@ versions (mismatch = pulled-but-not-restarted; cpsb pattern), plus:
   exactly one spare — the rgthree / core image-batch pattern. Must survive
   workflow save/reload (rebuild the right number of slots from the restored
   connections) and never renumber a CONNECTED slot (a connected `video_2`
-  keeps its name/link). Verify against the frontend build ComfyUI 0.28.1
+  keeps its name/link). The spare already there stays in place, and a
+  DISCONNECT only collapses extras after the current event: replacing or
+  moving a wire disconnects first and connects by the slot it looked up
+  before that, so no socket may go away in between. Verify against the frontend build ComfyUI 0.28.1
   actually ships, not just the dev rig's.
 - Node class ids and widget names are untouched by all of this: the
   buttons are frontend affordances over the SAME `file_path` /

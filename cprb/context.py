@@ -10,10 +10,11 @@ fake ones over ``tmp_path``. Same pattern as comfyui-photoshop-bridge's
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
-import tempfile
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -69,6 +70,41 @@ def output_dir_override_is_rejected(output_dir: str) -> bool:
     return bool((output_dir or "").strip()) and not output_dir_override_is_valid(output_dir)
 
 
+def create_temp_beside(dest: Path, name: str) -> Path:
+    """Create the empty temp file *name* next to *dest* and return its path.
+
+    Not :func:`tempfile.mkstemp`: its private ``0600`` would become *dest*'s
+    mode when the temp file takes its name, locking every other user of a
+    network share out of the file. This one starts with the permissions *dest*
+    has or, for a new file, the ordinary ones the umask gives -- plus owner
+    read/write, so the caller can fill it even when *dest* is read-only.
+    """
+    try:
+        mode = stat.S_IMODE(os.stat(dest).st_mode) | 0o600
+    except FileNotFoundError:
+        mode = 0o666
+    tmp_path = dest.with_name(name)
+    os.close(os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode))
+    return tmp_path
+
+
+def _keep_permissions(tmp_path: Path, dest: Path) -> None:
+    """Give the finished *tmp_path* the exact permissions of the *dest* it is
+    about to replace; a new *dest* keeps the ones the temp file has.
+
+    POSIX only: Windows has just a read-only flag, which already makes
+    ``os.replace`` refuse and would also stop the temp file being removed.
+    """
+    if os.name != "posix":
+        return
+    try:
+        mode = stat.S_IMODE(os.stat(dest).st_mode)
+    except FileNotFoundError:
+        return
+    with contextlib.suppress(OSError):  # a mount without permissions
+        os.chmod(tmp_path, mode)
+
+
 def replace_into_place(tmp_path: Path, dest: Path) -> None:
     """Move the finished *tmp_path* onto *dest*, replacing what is there.
 
@@ -82,9 +118,11 @@ def replace_into_place(tmp_path: Path, dest: Path) -> None:
     propagates. If even the move back fails, the error names the sibling the
     old version is in; a sibling that cannot be dropped after a successful
     save is logged. The previous version is never deleted before the new one
-    has its name. The caller still owns removing *tmp_path* on failure. Same recovery as comfyui-epsnodes'
+    has its name. *dest* keeps its permissions. The caller still owns removing
+    *tmp_path* on failure. Same recovery as comfyui-epsnodes'
     ``lora_library.context._replace_over_existing``.
     """
+    _keep_permissions(tmp_path, dest)
     try:
         os.replace(tmp_path, dest)
         return
@@ -131,7 +169,7 @@ def _atomic_write(path: Path, data: str | bytes, encoding: str | None = "utf-8")
     a timeline the moment it appears on disk, the §7.2 route listing a
     just-created folder), can observe a torn, half-written, or empty file.
     This instead writes to a fresh, uniquely-named temp file in the SAME
-    directory as *path* (:func:`tempfile.mkstemp` there rather than in any
+    directory as *path* (:func:`create_temp_beside`, rather than in any
     system temp location, guaranteeing the same filesystem so the final step
     is a true atomic rename, never a cross-filesystem copy) and only moves
     it onto *path* (:func:`replace_into_place`) once the write has fully
@@ -149,9 +187,7 @@ def _atomic_write(path: Path, data: str | bytes, encoding: str | None = "utf-8")
     with *encoding* ignored.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
-    os.close(fd)
-    tmp_path = Path(tmp_name)
+    tmp_path = create_temp_beside(path, f".{path.name}.{os.urandom(4).hex()}.tmp")
     try:
         if isinstance(data, bytes):
             tmp_path.write_bytes(data)
