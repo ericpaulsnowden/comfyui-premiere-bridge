@@ -22,6 +22,7 @@ choices) never requires PyAV to be installed.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -107,7 +108,7 @@ def set_context(context: BridgeContext) -> None:
     _context = context
 
 
-def write_into_place(dest: Path, write: Any) -> None:
+def write_into_place(dest: Path, write: Any, *, mode_from: Path | None = None) -> None:
     """Call ``write(temp_path)``, then move the result onto *dest*.
 
     *write* never touches *dest* itself: it fills a uniquely named sibling
@@ -120,14 +121,29 @@ def write_into_place(dest: Path, write: Any) -> None:
     derived from the stem, so any *dest* name the filesystem accepts (up to
     NAME_MAX) also has a legal temp name as long as its suffix is at most
     ~240 characters.
+
+    *mode_from* names the file whose permissions the result gets, when that
+    is not the *dest* being replaced.
     """
-    tmp_path = create_temp_beside(dest, f".cprb-{os.urandom(4).hex()}{dest.suffix}")
+    tmp_path = create_temp_beside(dest, f".cprb-{os.urandom(4).hex()}{dest.suffix}", mode_from)
     try:
         write(str(tmp_path))
-        replace_into_place(tmp_path, dest)
+        replace_into_place(tmp_path, dest, mode_from)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def collect_clip(source: str | Path, dest: Path) -> None:
+    """Copy a clip into the timeline's ``media/`` with its source's permissions
+    and dates, also over an earlier copy that had other permissions."""
+
+    def copy(tmp: str) -> None:
+        shutil.copyfile(source, tmp)
+        with contextlib.suppress(OSError):  # a mount that refuses them
+            shutil.copystat(source, tmp)
+
+    write_into_place(dest, copy, mode_from=Path(source))
 
 
 def materialize_video(video: Any, dest: Path, *, node_name: str, input_name: str) -> None:
@@ -243,7 +259,7 @@ def _collect_media_path(media_dir: Path, number: int, source: Path, taken: set[s
     Named like :func:`_materialize_video`'s own convention -- zero-padded
     ``NNN_<sanitized stem>`` -- but keeps *source*'s own extension (§3.3:
     "preserve extension") since collecting is a byte copy
-    (:func:`shutil.copy2`, in :meth:`PremiereSaveTimeline.execute`), never a
+    (:func:`collect_clip`, in :meth:`PremiereSaveTimeline.execute`), never a
     re-encode. ``number`` is the ``paths`` widget's own 1-based line number
     (the same number a probe failure on this line would cite as "paths line
     N"), so a collected file's name is traceable back to the widget line
@@ -533,7 +549,7 @@ class PremiereSaveTimeline:
 
             if media == MEDIA_COLLECT:
                 dest = _collect_media_path(media_dir, line_no, Path(path), taken_media_names)
-                write_into_place(dest, lambda tmp, src=path: shutil.copy2(src, tmp))
+                collect_clip(path, dest)
                 written.append(str(dest))
                 collected_count += 1
                 clips.append(_clip_from_probe(dest.stem, str(dest), info))

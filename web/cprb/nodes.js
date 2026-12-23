@@ -1165,8 +1165,10 @@ function addVideoInput(node, n, template) {
  * change", so calling it redundantly (e.g. on a node that's already
  * converged) is the expected common case, not an edge case.
  * @param {object} node
+ * @param {boolean} [growOnly] - add a missing spare but remove nothing:
+ * for calls made while litegraph is still in the middle of connecting.
  */
-function convergeVideoInputs(node) {
+function convergeVideoInputs(node, growOnly = false) {
   if (!node.inputs) return
   const entries = videoInputEntries(node)
   if (entries.length === 0) {
@@ -1189,6 +1191,7 @@ function convergeVideoInputs(node) {
   if (trailingEmpties.length === 1 && trailingEmpties[0].n === desiredSpareN) {
     return // Already converged — the common case on every no-op call.
   }
+  if (growOnly && trailingEmpties.length > 0) return
 
   // The spare that is already there STAYS, in its place: removing it and
   // adding a new one would pull the socket out from under anything still
@@ -1215,8 +1218,10 @@ function convergeVideoInputs(node) {
  * Two chained hooks, not one:
  *
  * - `onConnectionsChange` reacts to LIVE connect/disconnect (dragging a
- *   link on/off a `video_N` slot) — the ordinary case. A disconnect only
- *   converges once the current event is done (queueMicrotask): replacing
+ *   link on/off a `video_N` slot) — the ordinary case. A missing spare is
+ *   added at once, but extras are only REMOVED once the current event is
+ *   done (queueMicrotask): paste connects several wires in a row by saved
+ *   slot position, and replacing
  *   or moving a wire disconnects the old one FIRST and then connects by
  *   the slot position/object it looked up earlier (LGraphNode.ts's
  *   connectSlots(), MovingInputLink.ts's connectToInput()), so removing a
@@ -1249,9 +1254,9 @@ function convergeVideoInputs(node) {
  */
 export function wireVideoInputGrowth(node) {
   const state = { restoring: false }
-  const converge = () => {
+  const converge = (growOnly) => {
     try {
-      convergeVideoInputs(node)
+      convergeVideoInputs(node, growOnly)
     } catch (error) {
       api.warn('convergeVideoInputs failed', error)
     }
@@ -1264,7 +1269,7 @@ export function wireVideoInputGrowth(node) {
       return originalConfigure.apply(this, args)
     } finally {
       state.restoring = false
-      queueMicrotask(converge)
+      queueMicrotask(() => converge(false))
     }
   }
 
@@ -1282,8 +1287,8 @@ export function wireVideoInputGrowth(node) {
     // slot by name discriminates input-side video_N changes without this
     // file needing the NodeSlotType enum (LGraphNode.ts:623-630) at all.
     if (!state.restoring && VIDEO_INPUT_RE.test(inputOrOutput?.name || '')) {
-      if (isConnected) converge()
-      else queueMicrotask(converge)
+      if (isConnected) converge(true)
+      queueMicrotask(() => converge(false))
     }
     return result
   }

@@ -75,7 +75,16 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
     node.configure(['video_1', 'sequence_name', 'fps', 'video_2', 'video_3']);
     if (node.inputs[3]) node.connect(node.inputs[3], 'B');
   };
+  const pasteTwo = (node) => {
+    node.configure(['video_1', 'sequence_name', 'fps', 'video_2', 'video_3', 'video_4']);
+    if (node.inputs[0]) node.connect(node.inputs[0], 'A');
+    if (node.inputs[4]) node.connect(node.inputs[4], 'C');
+  };
+  // Two connects in one event, e.g. a script wiring a fresh node.
+  const wireTwoAtOnce = (node) => { wire('video_1', 'A')(node); wire('video_2', 'B')(node); };
   process.stdout.write(JSON.stringify({
+    paste_two_around_a_gap: await run(pasteTwo),
+    two_at_once: await run(wireTwoAtOnce),
     paste_after_a_gap: await run(paste),
     fresh: await run(),
     grow: await run(wire('video_1', 'A'), wire('video_2', 'B')),
@@ -114,6 +123,8 @@ def outcomes(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, st
         ("rewire", {"video_1": "B", "video_2": None}),
         ("replace", {"video_1": "B", "video_2": None}),
         ("paste_after_a_gap", {"video_1": None, "video_2": "B", "video_3": None}),
+        ("paste_two_around_a_gap", {"video_1": "A", "video_2": None, "video_3": "C", "video_4": None}),
+        ("two_at_once", {"video_1": "A", "video_2": "B", "video_3": None}),
         ("move", {"video_1": None, "video_2": "A", "video_3": None}),
     ],
 )

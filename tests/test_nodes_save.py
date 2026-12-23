@@ -643,7 +643,7 @@ def test_execute_failed_collect_copy_leaves_the_previous_copy_untouched(
         Path(dst).write_bytes(b"par")
         raise OSError("disk full")
 
-    monkeypatch.setattr(nodes_save.shutil, "copy2", _dying_copy)
+    monkeypatch.setattr(nodes_save.shutil, "copyfile", _dying_copy)
     with pytest.raises(OSError, match="disk full"):
         PremiereSaveTimeline().execute(
             sequence_name="TornCopy", fps="24", paths=str(clip), write_edl=False,
