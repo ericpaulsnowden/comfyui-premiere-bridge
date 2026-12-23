@@ -70,7 +70,7 @@ def output_dir_override_is_rejected(output_dir: str) -> bool:
     return bool((output_dir or "").strip()) and not output_dir_override_is_valid(output_dir)
 
 
-def create_temp_beside(dest: Path, name: str) -> Path:
+def create_temp_beside(dest: Path, name: str, mode_from: Path | None = None) -> Path:
     """Create the empty temp file *name* next to *dest* and return its path.
 
     Not :func:`tempfile.mkstemp`: its private ``0600`` would become *dest*'s
@@ -79,12 +79,14 @@ def create_temp_beside(dest: Path, name: str) -> Path:
     has (and its group, which a shared folder's other users may depend on)
     or, for a new file, the ordinary ones the umask gives -- plus owner
     read/write, so the caller can fill it even when *dest* is read-only.
+    *mode_from* is the file to take the mode from instead of *dest*.
     """
     try:
         old = os.stat(dest)
     except FileNotFoundError:
         old = None
-    mode = 0o666 if old is None else stat.S_IMODE(old.st_mode) | 0o600
+    like = old if mode_from is None else os.stat(mode_from)
+    mode = 0o666 if like is None else stat.S_IMODE(like.st_mode) | 0o600
     tmp_path = dest.with_name(name)
     os.close(os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode))
     # Always equal on Windows, which has no os.chown.
@@ -94,9 +96,9 @@ def create_temp_beside(dest: Path, name: str) -> Path:
     return tmp_path
 
 
-def _keep_permissions(tmp_path: Path, dest: Path) -> None:
-    """Give the finished *tmp_path* the exact permissions of the *dest* it is
-    about to replace; a new *dest* keeps the ones the temp file has.
+def _keep_permissions(tmp_path: Path, like: Path) -> None:
+    """Give the finished *tmp_path* the exact permissions of *like*; if there
+    is no such file (a new save) it keeps the ones it has.
 
     POSIX only: Windows has just a read-only flag, which already makes
     ``os.replace`` refuse and would also stop the temp file being removed.
@@ -104,14 +106,14 @@ def _keep_permissions(tmp_path: Path, dest: Path) -> None:
     if os.name != "posix":
         return
     try:
-        mode = stat.S_IMODE(os.stat(dest).st_mode)
+        mode = stat.S_IMODE(os.stat(like).st_mode)
     except FileNotFoundError:
         return
     with contextlib.suppress(OSError):  # a mount without permissions
         os.chmod(tmp_path, mode)
 
 
-def replace_into_place(tmp_path: Path, dest: Path) -> None:
+def replace_into_place(tmp_path: Path, dest: Path, mode_from: Path | None = None) -> None:
     """Move the finished *tmp_path* onto *dest*, replacing what is there.
 
     ``os.replace`` does this atomically on an ordinary filesystem. gvfs/FUSE
@@ -124,11 +126,11 @@ def replace_into_place(tmp_path: Path, dest: Path) -> None:
     propagates. If even the move back fails, the error names the sibling the
     old version is in; a sibling that cannot be dropped after a successful
     save is logged. The previous version is never deleted before the new one
-    has its name. *dest* keeps its permissions. The caller still owns removing
+    has its name. *dest* keeps its permissions, or gets those of *mode_from*. The caller still owns removing
     *tmp_path* on failure. Same recovery as comfyui-epsnodes'
     ``lora_library.context._replace_over_existing``.
     """
-    _keep_permissions(tmp_path, dest)
+    _keep_permissions(tmp_path, mode_from or dest)
     try:
         os.replace(tmp_path, dest)
         return

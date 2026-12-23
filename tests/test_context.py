@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from cprb.context import _atomic_write
-from cprb.nodes_save import write_into_place
+from cprb.nodes_save import collect_clip, write_into_place
 
 
 def _entries(directory: Path) -> set[str]:
@@ -317,7 +317,7 @@ def test_a_private_file_stays_private_where_chmod_is_refused(
 
 @posix_modes
 def test_collecting_a_read_only_clip_twice_works(tmp_path: Path) -> None:
-    """Locked footage: shutil.copy2 makes the collected copy read-only too, and
+    """Locked footage: the collected copy is read-only too, and
     saving the same timeline again must still replace it."""
     source = tmp_path / "clip.mp4"
     source.write_bytes(b"clip")
@@ -325,10 +325,60 @@ def test_collecting_a_read_only_clip_twice_works(tmp_path: Path) -> None:
     target = tmp_path / "001_clip.mp4"
 
     for _ in range(2):
-        write_into_place(target, lambda tmp: shutil.copy2(source, tmp))
+        collect_clip(source, target)
 
     assert target.read_bytes() == b"clip"
     assert _entries(tmp_path) == {"clip.mp4", "001_clip.mp4"}
+
+
+@posix_modes
+def test_a_collected_clip_follows_its_sources_permissions(tmp_path: Path) -> None:
+    """...also when an earlier copy, made while the source was readable by
+    everyone, is replaced."""
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"clip")
+    target = tmp_path / "001_clip.mp4"
+
+    for mode in (0o644, 0o600, 0o664):
+        source.chmod(mode)
+        collect_clip(source, target)
+        assert _mode(target) == mode
+
+
+@posix_modes
+def test_a_private_clip_is_private_while_it_is_being_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"clip")
+    source.chmod(0o600)
+    during: list[int] = []
+    real_copyfile = shutil.copyfile
+
+    def copyfile(src: object, dst: object, **kwargs: object) -> object:
+        during.append(_mode(Path(str(dst))))
+        return real_copyfile(src, dst, **kwargs)
+
+    monkeypatch.setattr(shutil, "copyfile", copyfile)
+    collect_clip(source, tmp_path / "001_clip.mp4")
+
+    assert during == [0o600]
+
+
+@posix_modes
+def test_collecting_works_where_chmod_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"clip")
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "chmod", refuse)
+    collect_clip(source, tmp_path / "001_clip.mp4")
+
+    assert (tmp_path / "001_clip.mp4").read_bytes() == b"clip"
 
 
 @posix_modes
