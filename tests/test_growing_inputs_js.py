@@ -32,7 +32,7 @@ class FakeNode {
     // Same order as the real node: video_1 first, then the widgets' inputs.
     this.inputs = ['video_1', 'sequence_name', 'fps'].map((name) => ({ name, type: '*', link: null }));
   }
-  configure() {}
+  configure(names) { this.inputs = names.map((name) => ({ name, type: '*', link: null })); }
   addInput(name, type) { this.inputs.push({ name, type, link: null }); }
   removeInput(slot) { this.disconnect(slot); this.inputs.splice(slot, 1); }
   disconnect(slot) {
@@ -70,7 +70,13 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
     node.disconnect(node.inputs.indexOf(node.find(from)));
     node.connect(target, id);
   };
+  // Paste: configure with every link cleared, then connect by saved position.
+  const paste = (node) => {
+    node.configure(['video_1', 'sequence_name', 'fps', 'video_2', 'video_3']);
+    if (node.inputs[3]) node.connect(node.inputs[3], 'B');
+  };
   process.stdout.write(JSON.stringify({
+    paste_after_a_gap: await run(paste),
     fresh: await run(),
     grow: await run(wire('video_1', 'A'), wire('video_2', 'B')),
     unplug_last: await run(wire('video_1', 'A'), unplug('video_1')),
@@ -107,6 +113,7 @@ def outcomes(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, st
         ("unplug_middle", {"video_1": None, "video_2": "B", "video_3": None}),
         ("rewire", {"video_1": "B", "video_2": None}),
         ("replace", {"video_1": "B", "video_2": None}),
+        ("paste_after_a_gap", {"video_1": None, "video_2": "B", "video_3": None}),
         ("move", {"video_1": None, "video_2": "A", "video_3": None}),
     ],
 )

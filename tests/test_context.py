@@ -329,3 +329,22 @@ def test_collecting_a_read_only_clip_twice_works(tmp_path: Path) -> None:
 
     assert target.read_bytes() == b"clip"
     assert _entries(tmp_path) == {"clip.mp4", "001_clip.mp4"}
+
+
+@posix_modes
+@both_writers
+def test_a_save_keeps_the_files_group(tmp_path: Path, save) -> None:
+    """New files here get another group than the target has (a shared folder
+    without setgid): the save hands the replacement to the target's group."""
+    target = tmp_path / "seq.xml"
+    target.write_text("old", encoding="utf-8")
+    ours = target.stat().st_gid
+    other = next((g for g in os.getgroups() if g != ours), None)
+    if other is None:
+        pytest.skip("this account is in one group only")
+    os.chown(target, -1, other)
+    target.chmod(0o640)
+
+    save(target)
+
+    assert (target.stat().st_gid, _mode(target)) == (other, 0o640)
