@@ -1190,14 +1190,21 @@ function convergeVideoInputs(node) {
     return // Already converged — the common case on every no-op call.
   }
 
+  // The spare that is already there STAYS, in its place: removing it and
+  // adding a new one would pull the socket out from under anything still
+  // holding on to it.
+  //
   // Highest array index first: removeInput() splices `node.inputs` by
   // POSITION and shifts every later slot's link bookkeeping down by one
   // (LGraphNode.ts:1726-1746), so removing several in one pass low-to-high
   // would invalidate the remaining queued indices.
-  const removeIdxs = trailingEmpties.map((entry) => entry.idx).sort((a, b) => b - a)
+  const surplus = trailingEmpties.filter((entry) => entry.n !== desiredSpareN)
+  const removeIdxs = surplus.map((entry) => entry.idx).sort((a, b) => b - a)
   for (const idx of removeIdxs) node.removeInput(idx)
 
-  addVideoInput(node, desiredSpareN, entries[0].input)
+  if (surplus.length === trailingEmpties.length) {
+    addVideoInput(node, desiredSpareN, entries[0].input)
+  }
 }
 
 /**
@@ -1208,7 +1215,13 @@ function convergeVideoInputs(node) {
  * Two chained hooks, not one:
  *
  * - `onConnectionsChange` reacts to LIVE connect/disconnect (dragging a
- *   link on/off a `video_N` slot) — the ordinary case.
+ *   link on/off a `video_N` slot) — the ordinary case. A disconnect only
+ *   converges once the current event is done (queueMicrotask): replacing
+ *   or moving a wire disconnects the old one FIRST and then connects by
+ *   the slot position/object it looked up earlier (LGraphNode.ts's
+ *   connectSlots(), MovingInputLink.ts's connectToInput()), so removing a
+ *   socket in between sent the wire to a neighbouring widget's input or
+ *   nowhere at all.
  * - `configure` (LGraphNode.ts's own restore path — used for a workflow
  *   load, undo/redo, AND copy/paste; all three route through this one
  *   method) is chained separately because its restore loop
@@ -1232,7 +1245,7 @@ function convergeVideoInputs(node) {
  *   workflow load, and without this file needing to import `app` at all.
  * @param {object} node
  */
-function wireVideoInputGrowth(node) {
+export function wireVideoInputGrowth(node) {
   const state = { restoring: false }
 
   const originalConfigure = node.configure
@@ -1264,11 +1277,15 @@ function wireVideoInputGrowth(node) {
     // slot by name discriminates input-side video_N changes without this
     // file needing the NodeSlotType enum (LGraphNode.ts:623-630) at all.
     if (!state.restoring && VIDEO_INPUT_RE.test(inputOrOutput?.name || '')) {
-      try {
-        convergeVideoInputs(this)
-      } catch (error) {
-        api.warn('convergeVideoInputs (onConnectionsChange) failed', error)
+      const converge = () => {
+        try {
+          convergeVideoInputs(this)
+        } catch (error) {
+          api.warn('convergeVideoInputs (onConnectionsChange) failed', error)
+        }
       }
+      if (isConnected) converge()
+      else queueMicrotask(converge)
     }
     return result
   }

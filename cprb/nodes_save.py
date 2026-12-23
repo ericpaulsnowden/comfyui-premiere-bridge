@@ -26,7 +26,6 @@ import logging
 import os
 import re
 import shutil
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +33,7 @@ from . import timeline_write
 from .context import (
     BridgeContext,
     _atomic_write,
+    create_temp_beside,
     output_dir_override_is_rejected,
     replace_into_place,
     sanitize_name,
@@ -121,9 +121,7 @@ def write_into_place(dest: Path, write: Any) -> None:
     NAME_MAX) also has a legal temp name as long as its suffix is at most
     ~240 characters.
     """
-    fd, tmp_name = tempfile.mkstemp(dir=str(dest.parent), prefix=".cprb-", suffix=dest.suffix)
-    os.close(fd)
-    tmp_path = Path(tmp_name)
+    tmp_path = create_temp_beside(dest, f".cprb-{os.urandom(4).hex()}{dest.suffix}")
     try:
         write(str(tmp_path))
         replace_into_place(tmp_path, dest)

@@ -10,11 +10,14 @@ byte-for-byte untouched.
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 
 import pytest
 
 from cprb.context import _atomic_write
+from cprb.nodes_save import write_into_place
 
 
 def _entries(directory: Path) -> set[str]:
@@ -100,8 +103,6 @@ def test_failed_replace_keeps_old_content_and_no_temp(
 @pytest.fixture()
 def refusing_share(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make os.replace and os.rename refuse an existing destination."""
-    import os
-
     real_replace, real_rename = os.replace, os.rename
 
     def replace(src: object, dst: object) -> None:
@@ -145,8 +146,6 @@ def test_old_content_comes_back_when_the_new_file_cannot_take_the_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The share refuses the replace AND then refuses the temp's rename."""
-    import os
-
     target = tmp_path / "seq.xml"
     target.write_text("old", encoding="utf-8")
     real_rename = os.rename
@@ -171,8 +170,6 @@ def test_old_content_comes_back_when_the_new_file_cannot_take_the_name(
 def test_media_overwrite_succeeds_on_a_share_that_refuses_replace(
     tmp_path: Path, refusing_share: None
 ) -> None:
-    from cprb.nodes_save import write_into_place
-
     target = tmp_path / "001_video_1.mp4"
     target.write_bytes(b"old clip")
 
@@ -190,8 +187,6 @@ def test_a_failed_move_back_says_where_the_previous_version_is(
     The previous version cannot be put back, so the error must name the
     sibling it now lives in -- otherwise it is a hidden file nobody knows of.
     """
-    import os
-
     target = tmp_path / "seq.xml"
     target.write_text("old", encoding="utf-8")
     real_rename = os.rename
@@ -240,3 +235,97 @@ def test_a_previous_version_that_cannot_be_removed_is_reported(
     leftovers = _entries(tmp_path) - {"seq.xml"}
     assert len(leftovers) == 1
     assert str(tmp_path / leftovers.pop()) in caplog.text
+
+
+posix_modes = pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+
+
+def _mode(path: Path) -> int:
+    return path.stat().st_mode & 0o777
+
+
+def _write_text(target: Path) -> None:
+    _atomic_write(target, "new", encoding="utf-8")
+
+
+def _write_media(target: Path) -> None:
+    write_into_place(target, lambda tmp: Path(tmp).write_bytes(b"new"))
+
+
+both_writers = pytest.mark.parametrize("save", [_write_text, _write_media])
+
+
+@posix_modes
+@both_writers
+@pytest.mark.parametrize("mode", [0o644, 0o664, 0o600, 0o444])
+def test_a_save_keeps_the_files_permissions(tmp_path: Path, save, mode: int) -> None:
+    """A private (0600) temp file taking the target's name locked every other
+    user of a share out of a timeline after one save."""
+    target = tmp_path / "seq.xml"
+    target.write_text("old", encoding="utf-8")
+    target.chmod(mode)
+
+    save(target)
+
+    assert target.read_bytes() == b"new"
+    assert _mode(target) == mode
+    assert _entries(tmp_path) == {"seq.xml"}
+
+
+@posix_modes
+@both_writers
+def test_a_new_file_gets_the_ordinary_permissions(tmp_path: Path, save) -> None:
+    ordinary = tmp_path / "ordinary.txt"
+    ordinary.write_text("x", encoding="utf-8")
+
+    save(tmp_path / "seq.xml")
+
+    assert _mode(tmp_path / "seq.xml") == _mode(ordinary)
+
+
+@posix_modes
+def test_permissions_survive_a_share_that_refuses_replace(
+    tmp_path: Path, refusing_share: None
+) -> None:
+    target = tmp_path / "seq.xml"
+    target.write_text("old", encoding="utf-8")
+    target.chmod(0o664)
+
+    _write_text(target)
+
+    assert _mode(target) == 0o664
+
+
+@posix_modes
+@both_writers
+def test_a_private_file_stays_private_where_chmod_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, save
+) -> None:
+    target = tmp_path / "seq.xml"
+    target.write_text("old", encoding="utf-8")
+    target.chmod(0o600)
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr("cprb.context.os.chmod", refuse)
+    save(target)
+
+    assert target.read_bytes() == b"new"
+    assert _mode(target) == 0o600
+
+
+@posix_modes
+def test_collecting_a_read_only_clip_twice_works(tmp_path: Path) -> None:
+    """Locked footage: shutil.copy2 makes the collected copy read-only too, and
+    saving the same timeline again must still replace it."""
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"clip")
+    source.chmod(0o444)
+    target = tmp_path / "001_clip.mp4"
+
+    for _ in range(2):
+        write_into_place(target, lambda tmp: shutil.copy2(source, tmp))
+
+    assert target.read_bytes() == b"clip"
+    assert _entries(tmp_path) == {"clip.mp4", "001_clip.mp4"}
