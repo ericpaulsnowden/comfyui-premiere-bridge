@@ -1236,8 +1236,10 @@ function convergeVideoInputs(node) {
  *
  *   `state.restoring` blanks onConnectionsChange's reaction for exactly
  *   the duration of the ORIGINAL configure() call, and a single
- *   convergeVideoInputs() pass runs in `finally`, once `this.inputs` is
- *   completely stable. Same guard shape core's own `PrimitiveNode` uses
+ *   convergeVideoInputs() pass is queued in `finally`. Queued, not run
+ *   there: paste configures the node with its links cleared and re-attaches
+ *   them by slot position right after, so collapsing at once lost every
+ *   wire that sat behind an empty `video_N`. Same guard shape core's own `PrimitiveNode` uses
  *   around `app.configuringGraph` (`widgetInputs.ts`'s
  *   `onConnectionsChange`, `if (app.configuringGraph) return`) — scoped to
  *   this one node's own `configure()` instead of the whole graph's
@@ -1247,6 +1249,13 @@ function convergeVideoInputs(node) {
  */
 export function wireVideoInputGrowth(node) {
   const state = { restoring: false }
+  const converge = () => {
+    try {
+      convergeVideoInputs(node)
+    } catch (error) {
+      api.warn('convergeVideoInputs failed', error)
+    }
+  }
 
   const originalConfigure = node.configure
   node.configure = function (...args) {
@@ -1255,11 +1264,7 @@ export function wireVideoInputGrowth(node) {
       return originalConfigure.apply(this, args)
     } finally {
       state.restoring = false
-      try {
-        convergeVideoInputs(this)
-      } catch (error) {
-        api.warn('convergeVideoInputs (post-configure) failed', error)
-      }
+      queueMicrotask(converge)
     }
   }
 
@@ -1277,13 +1282,6 @@ export function wireVideoInputGrowth(node) {
     // slot by name discriminates input-side video_N changes without this
     // file needing the NodeSlotType enum (LGraphNode.ts:623-630) at all.
     if (!state.restoring && VIDEO_INPUT_RE.test(inputOrOutput?.name || '')) {
-      const converge = () => {
-        try {
-          convergeVideoInputs(this)
-        } catch (error) {
-          api.warn('convergeVideoInputs (onConnectionsChange) failed', error)
-        }
-      }
       if (isConnected) converge()
       else queueMicrotask(converge)
     }

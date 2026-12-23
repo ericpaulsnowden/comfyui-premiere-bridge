@@ -193,8 +193,8 @@ also shows a summary of every file it wrote.
   leaves the previous file in place. Saving again over an existing timeline
   also works on network shares that refuse to replace a file by renaming
   (SMB shares mounted through the Linux desktop). An existing file keeps its
-  permissions and a new one gets your system's usual ones, so others on a share
-  can open it. Versions up to 0.16.7 saved these files readable only by the
+  permissions and a new one gets your system's usual ones (a collected copy: its
+  source's), so others on a share can open it. Versions up to 0.16.7 saved these files readable only by the
   account ComfyUI runs as; a file saved by one of those stays that way until you
   delete it or change its permissions once.
 - `<name>.edl` / `<name>.otio` — only when you tick those boxes.
