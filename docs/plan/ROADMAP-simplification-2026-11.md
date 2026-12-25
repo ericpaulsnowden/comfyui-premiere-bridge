@@ -20,6 +20,7 @@ purpose).
 | Frontend modules are loaded by a test (`tests/test_frontend_modules_js.py`) | No test imported `web/cprb/*.js` together before | v0.16.5 |
 | Folder browser: `..` from `/` returns to the roots list on macOS and Linux | `_fs_root_parent` returned `null` for `/`; EPSNodes fixed the same dead end on 2026-07-26 | v0.16.6 |
 | Saving over an existing file works on shares that refuse `os.replace` | Only EPSNodes handled `FileExistsError` from gvfs/FUSE mounts; `cprb.context.replace_into_place` now recovers for timelines and media | v0.16.7 |
+| That recovery never hides the error naming the `.bak`, and never moves a folder | A cleanup that also failed replaced the error; a folder with the file's name was renamed to `.bak`. Found in the Photoshop bridge's copy | v0.16.9 |
 
 ## Needs Premiere: settled-spike leftovers in the panel
 

@@ -126,8 +126,9 @@ def replace_into_place(tmp_path: Path, dest: Path, mode_from: Path | None = None
     propagates. If even the move back fails, the error names the sibling the
     old version is in; a sibling that cannot be dropped after a successful
     save is logged. The previous version is never deleted before the new one
-    has its name. *dest* keeps its permissions, or gets those of *mode_from*. The caller still owns removing
-    *tmp_path* on failure. Same recovery as comfyui-epsnodes'
+    has its name. A folder that has *dest*'s name is left alone and the error
+    propagates. *dest* keeps its permissions, or gets those of *mode_from*.
+    The caller still owns removing *tmp_path* on failure. Same recovery as comfyui-epsnodes'
     ``lora_library.context._replace_over_existing``.
     """
     _keep_permissions(tmp_path, mode_from or dest)
@@ -135,7 +136,8 @@ def replace_into_place(tmp_path: Path, dest: Path, mode_from: Path | None = None
         os.replace(tmp_path, dest)
         return
     except FileExistsError:
-        pass
+        if dest.is_dir():
+            raise  # only a file is ever replaced
     aside = dest.with_name(f".cprb-{os.urandom(4).hex()}.bak")
     try:
         os.rename(dest, aside)
@@ -203,7 +205,9 @@ def _atomic_write(path: Path, data: str | bytes, encoding: str | None = "utf-8")
             tmp_path.write_text(data, encoding=encoding)
         replace_into_place(tmp_path, path)
     except BaseException:
-        tmp_path.unlink(missing_ok=True)
+        # A failed cleanup must not hide the error, which may name the backup.
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
         raise
 
 

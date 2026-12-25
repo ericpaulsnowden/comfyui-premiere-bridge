@@ -255,6 +255,48 @@ def _write_media(target: Path) -> None:
 both_writers = pytest.mark.parametrize("save", [_write_text, _write_media])
 
 
+@both_writers
+def test_a_share_that_goes_away_mid_save_still_names_the_backup(
+    tmp_path: Path, refusing_share: None, monkeypatch: pytest.MonkeyPatch, save
+) -> None:
+    """Taking the name, moving back AND removing the temp file all fail."""
+    target = tmp_path / "seq.xml"
+    target.write_text("old", encoding="utf-8")
+    refusing_rename = os.rename
+
+    def rename(src: object, dst: object) -> None:
+        if str(dst) == str(target):
+            raise OSError("share went away")
+        refusing_rename(src, dst)
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        raise OSError("cleanup failed")
+
+    monkeypatch.setattr("cprb.context.os.rename", rename)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(OSError) as raised:
+        save(target)
+
+    (backup,) = tmp_path.glob(".cprb-*.bak")
+    assert backup.read_text(encoding="utf-8") == "old"
+    assert str(backup) in str(raised.value)
+
+
+@both_writers
+def test_a_folder_with_the_files_name_is_left_alone(
+    tmp_path: Path, refusing_share: None, save
+) -> None:
+    folder = tmp_path / "seq.xml"
+    folder.mkdir()
+    (folder / "keep.txt").write_text("keep", encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        save(folder)
+
+    assert (folder / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert _entries(tmp_path) == {"seq.xml"}
+
+
 @posix_modes
 @both_writers
 @pytest.mark.parametrize("mode", [0o644, 0o664, 0o600, 0o444])

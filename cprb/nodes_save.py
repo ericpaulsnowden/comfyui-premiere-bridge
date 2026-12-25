@@ -130,7 +130,9 @@ def write_into_place(dest: Path, write: Any, *, mode_from: Path | None = None) -
         write(str(tmp_path))
         replace_into_place(tmp_path, dest, mode_from)
     except BaseException:
-        tmp_path.unlink(missing_ok=True)
+        # A failed cleanup must not hide the error, which may name the backup.
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
         raise
 
 
