@@ -136,8 +136,11 @@ def replace_into_place(tmp_path: Path, dest: Path, mode_from: Path | None = None
         os.replace(tmp_path, dest)
         return
     except FileExistsError:
-        if dest.is_dir():
-            raise  # only a file is ever replaced
+        # Only a file is ever moved aside. Not Path.is_dir(): on Python 3.14 it
+        # answers False when the lookup itself fails.
+        with contextlib.suppress(FileNotFoundError):
+            if stat.S_ISDIR(os.stat(dest).st_mode):
+                raise
     aside = dest.with_name(f".cprb-{os.urandom(4).hex()}.bak")
     try:
         os.rename(dest, aside)

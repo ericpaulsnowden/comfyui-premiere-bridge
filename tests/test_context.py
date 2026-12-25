@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from cprb.context import _atomic_write
+from cprb.context import _atomic_write, replace_into_place
 from cprb.nodes_save import collect_clip, write_into_place
 
 
@@ -295,6 +295,35 @@ def test_a_folder_with_the_files_name_is_left_alone(
 
     assert (folder / "keep.txt").read_text(encoding="utf-8") == "keep"
     assert _entries(tmp_path) == {"seq.xml"}
+
+
+def test_nothing_is_moved_when_the_share_cannot_say_whether_it_is_a_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Path.is_dir() answers False to a failed lookup on Python 3.14."""
+    folder = tmp_path / "seq.xml"
+    folder.mkdir()
+    (folder / "keep.txt").write_text("keep", encoding="utf-8")
+    finished = tmp_path / "new.tmp"
+    finished.write_text("new", encoding="utf-8")
+    real_stat = os.stat
+
+    def failing_stat(path: object, *args: object, **kwargs: object) -> os.stat_result:
+        if str(path) == str(folder):
+            raise OSError(5, "Input/output error")
+        return real_stat(path, *args, **kwargs)
+
+    def replace(src: object, dst: object) -> None:
+        monkeypatch.setattr(os, "stat", failing_stat)
+        raise FileExistsError(17, "File exists", str(dst))
+
+    monkeypatch.setattr("cprb.context.os.replace", replace)
+    with pytest.raises(OSError):
+        replace_into_place(finished, folder)
+    monkeypatch.setattr(os, "stat", real_stat)
+
+    assert (folder / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert _entries(tmp_path) == {"seq.xml", "new.tmp"}
 
 
 @posix_modes
