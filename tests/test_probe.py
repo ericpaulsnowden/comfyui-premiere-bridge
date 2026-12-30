@@ -125,6 +125,7 @@ class _FakeStream:
 class _FakeStreams:
     def __init__(self, video: list[_FakeStream]) -> None:
         self.video = video
+        self.audio: list[object] = []
 
 
 class _FakeContainer:

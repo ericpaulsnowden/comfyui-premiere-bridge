@@ -34,7 +34,8 @@ import string
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -452,6 +453,22 @@ def _dir_exists(directory: Path) -> bool:
 #: time — forever. Same rationale as cpsb's `_TIER2_SEND_TIMEOUT_SECONDS`.
 _PUSH_SEND_TIMEOUT_SECONDS = 5.0
 
+#: How long a quick send (§10.7) waits for the panel to report what it did.
+#: Importing is normally well under a second; the panel's own "has the import
+#: registered yet" retries can add about 5 s, and results queue behind each
+#: other. Past this the clip may still arrive, so the answer is "unconfirmed",
+#: never "failed".
+_RESULT_REPORT_TIMEOUT_SECONDS = 30.0
+
+#: §10.2 ``hello.features`` entry of a panel that reports results back and can
+#: place a clip on free tracks (§10.7). An older panel would OVERWRITE the
+#: topmost video track and A1 instead, so without this the clip only goes to
+#: the bin.
+FEATURE_QUICK_SEND = "quick_send"
+
+#: Most files one quick send accepts.
+_QUICK_SEND_MAX_ITEMS = 50
+
 #: How long the handshake waits for the frames directory to be prepared
 #: before answering anyway (PROTOCOL.md §11.1). Generous for a local disk,
 #: short enough that an unreachable share costs a pause rather than the
@@ -692,6 +709,9 @@ class PluginConnection:
     ws: web.WebSocketResponse
     ready: bool = False
     plugin_version: str | None = None
+    features: frozenset[str] = frozenset()
+    #: §10.7: request_id → the future its `pr_result_done` resolves.
+    awaiting: dict[str, asyncio.Future[dict[str, Any]]] = field(default_factory=dict)
 
 
 #: The single plugin slot (§10.1: one Premiere panel per server; a second
@@ -842,6 +862,9 @@ async def _handle_plugin_message(
 
     if msg_type == "hello":
         connection.plugin_version = msg.get("plugin_version")
+        features = msg.get("features")
+        if isinstance(features, list):
+            connection.features = frozenset(f for f in features if isinstance(f, str))
         # PROTOCOL.md §11 adds ONE additive field to §10.2's hello_ack:
         # `frames_dir`, the absolute folder the plugin exports frames into,
         # created here on demand so it is writable the moment the plugin
@@ -888,6 +911,11 @@ async def _handle_plugin_message(
         # Accepted so a future keepalive loop (§10.2's noted hardening item)
         # slots in without a plugin-side change; M1 sends no pings.
         pass
+    elif msg_type == "pr_result_done":
+        # §10.7. A late report (its request already timed out) has no future.
+        waiting = connection.awaiting.get(str(msg.get("request_id")))
+        if waiting is not None and not waiting.done():
+            waiting.set_result(msg)
     elif msg_type == "export_ready":
         # §10.4 accepted this message in M1; §11 fixes its payload schema and
         # ships the consuming frontend listener (`web/cprb/premiere_source.js`,
@@ -1010,6 +1038,71 @@ def push_result(
         return False
     logger.info("cprb: pushed pr_result for %s (bin %r)", path, bin_name)
     return True
+
+
+async def push_quick_send(
+    *, path: str, bin_name: str, duration_seconds: float, has_audio: bool
+) -> dict[str, str]:
+    """Send one file to the active timeline and wait for the panel's report
+    (PROTOCOL.md §10.7). Runs ON the event loop, unlike :func:`push_result`.
+
+    Returns ``{"status", "detail"}``. ``status`` is ``timeline`` | ``bin``
+    (imported, but not placed; *detail* says why) | ``failed`` |
+    ``unconfirmed`` (handed over, no report) | ``not_sent``. Never raises for
+    a panel or socket problem.
+    """
+    connection = _connection
+    if connection is None or not connection.ready:
+        return {"status": "not_sent", "detail": "The Premiere panel is not connected."}
+    supported = FEATURE_QUICK_SEND in connection.features
+    message: dict[str, Any] = {
+        "type": "pr_result",
+        "path": path,
+        "label": "",
+        "bin_name": bin_name,
+        "color_label": "",
+        "insert_at_playhead": supported,
+        "sent_ts": time.time(),
+    }
+    request_id = uuid.uuid4().hex
+    report: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+    if supported:
+        message.update(
+            request_id=request_id,
+            placement="free_tracks",
+            duration_seconds=duration_seconds,
+            has_audio=has_audio,
+        )
+        connection.awaiting[request_id] = report
+    try:
+        try:
+            await asyncio.wait_for(
+                connection.ws.send_json(message), timeout=_PUSH_SEND_TIMEOUT_SECONDS
+            )
+        except (TimeoutError, asyncio.TimeoutError, ConnectionError, RuntimeError) as exc:
+            logger.error("cprb: quick send of %s failed: %s", path, exc)
+            return {"status": "not_sent", "detail": "The connection to the panel dropped."}
+        if not supported:
+            return {
+                "status": "bin",
+                "detail": (
+                    "The Premiere panel is an older version that cannot place clips "
+                    "safely. Reload it in the UXP Developer Tool to use the timeline."
+                ),
+            }
+        try:
+            done = await asyncio.wait_for(report, timeout=_RESULT_REPORT_TIMEOUT_SECONDS)
+        except (TimeoutError, asyncio.TimeoutError):
+            return {
+                "status": "unconfirmed",
+                "detail": "Premiere has not reported back. Is a dialog open there?",
+            }
+    finally:
+        connection.awaiting.pop(request_id, None)
+    status = done.get("status")
+    if status not in ("timeline", "bin", "failed", "unconfirmed"):
+        status = "unconfirmed"
+    return {"status": status, "detail": str(done.get("detail") or "")}
 
 
 def _register_all(context: BridgeContext, routes: web.RouteTableDef) -> None:
@@ -1184,6 +1277,73 @@ def _register_all(context: BridgeContext, routes: web.RouteTableDef) -> None:
             return error_response(500, f"could not open the folder: {exc}")
         return web.json_response({"ok": True})
 
+    @routes.post("/cprb/send_media")
+    async def post_send_media(request: web.Request) -> web.Response:
+        """PROTOCOL.md §10.7. NOT loopback-only: it takes no path, only names
+        inside folders ComfyUI already serves to this same browser, and it
+        acts on the Premiere next to the server -- what queueing a Send to
+        Premiere node from that browser does too.
+        """
+        from .nodes_send import DEFAULT_BIN_NAME
+        from .quick_send import (
+            MediaNotFoundError,
+            MediaRefError,
+            prepare_media,
+            resolve_media_ref,
+        )
+
+        try:
+            body = await request.json()
+        except Exception:  # malformed body is a client error
+            return error_response(400, "body must be JSON")
+        items = body.get("items") if isinstance(body, dict) else None
+        if not isinstance(items, list) or not items:
+            return error_response(400, "items must be a non-empty list")
+        if len(items) > _QUICK_SEND_MAX_ITEMS:
+            return error_response(
+                400, f"at most {_QUICK_SEND_MAX_ITEMS} clips can be sent at once"
+            )
+        # Every reference is checked before the first import, so a bad one
+        # never leaves half a selection in the project.
+        try:
+            paths = [
+                await asyncio.to_thread(resolve_media_ref, context, item) for item in items
+            ]
+        except MediaNotFoundError as exc:
+            return error_response(404, str(exc))
+        except MediaRefError as exc:
+            return error_response(400, str(exc))
+        if _connection is None or not _connection.ready:
+            return error_response(
+                503,
+                "Premiere is not connected. Open the ComfyUI Bridge panel in "
+                "Premiere and press Connect, then send again.",
+            )
+        results = []
+        for path in paths:
+            try:
+                media = await asyncio.to_thread(prepare_media, context, path)
+            except OSError as exc:
+                logger.exception("cprb: quick send could not copy %s", path)
+                results.append(
+                    {
+                        "filename": path.name,
+                        "path": str(path),
+                        "status": "failed",
+                        "detail": f"Could not copy it out of the temp folder: {exc}",
+                    }
+                )
+                continue
+            outcome = await push_quick_send(
+                path=str(media.path),
+                bin_name=DEFAULT_BIN_NAME,
+                duration_seconds=media.duration_seconds,
+                has_audio=media.has_audio,
+            )
+            logger.info("cprb: quick send of %s: %s", media.path, outcome)
+            results.append({"filename": media.filename, "path": str(media.path), **outcome})
+        return web.json_response({"results": results, "bin_name": DEFAULT_BIN_NAME})
+
     @routes.get("/cprb/ws")
     async def websocket_route(request: web.Request) -> web.WebSocketResponse:
         """PROTOCOL.md §10.1: the Premiere plugin's websocket.
@@ -1219,6 +1379,14 @@ def _register_all(context: BridgeContext, routes: web.RouteTableDef) -> None:
                 elif msg.type == aiohttp.WSMsgType.ERROR:
                     logger.warning("cprb: plugin websocket error: %s", ws.exception())
         finally:
+            for waiting in connection.awaiting.values():
+                if not waiting.done():
+                    waiting.set_result(
+                        {
+                            "status": "unconfirmed",
+                            "detail": "The panel disconnected before reporting back.",
+                        }
+                    )
             if _connection is connection:
                 _connection = None
                 logger.info("cprb: plugin websocket disconnected")

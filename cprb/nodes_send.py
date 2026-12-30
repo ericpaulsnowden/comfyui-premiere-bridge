@@ -211,6 +211,21 @@ def _allocate_result_path(results_dir: Path, label: str, suffix: str) -> Path:
     return candidate
 
 
+def _copy_out_of_temp(source: Path, results_dir: Path, label: str) -> Path | None:
+    """Copy *source* into *results_dir* if it is in ComfyUI's temp folder.
+
+    ``None`` means it is not, so it can be linked where it is. Shared with
+    :mod:`cprb.quick_send`: Premiere links media in place, and a temp file
+    cleaned up later goes offline in the project.
+    """
+    temp_dir = _comfy_temp_dir()
+    if temp_dir is None or not source.resolve().is_relative_to(temp_dir):
+        return None
+    dest = _allocate_result_path(results_dir, label, source.suffix)
+    shutil.copy2(source, dest)
+    return dest
+
+
 def _tensor_to_pil(image: Any) -> Any:
     """First frame of a ComfyUI ``IMAGE`` tensor (float32, [0, 1], NHWC) as a
     PIL image.
@@ -298,10 +313,8 @@ def _resolve_video_file(video: Any, results_dir: Path, label: str) -> tuple[Path
     source = _video_source_path(video)
     if source is not None:
         if not _video_is_trimmed(video):
-            temp_dir = _comfy_temp_dir()
-            if temp_dir is not None and source.is_relative_to(temp_dir):
-                dest = _allocate_result_path(results_dir, label, source.suffix)
-                shutil.copy2(source, dest)
+            dest = _copy_out_of_temp(source, results_dir, label)
+            if dest is not None:
                 notes.append(
                     "video: copied out of ComfyUI's temp folder (a linked temp file "
                     "would go offline in Premiere once ComfyUI cleans up)"

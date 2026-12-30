@@ -8,6 +8,9 @@ same machine, by exchanging file paths rather than copying bytes around.
 Eight nodes under the **Premiere Bridge** category, plus one optional panel that
 runs inside Premiere.
 
+With the panel, any video ComfyUI shows is also one right-click from your
+timeline: [**Send to Premiere timeline**](#send-to-premiere-timeline-right-click).
+
 ---
 
 ## Do I need to install anything in Premiere?
@@ -441,6 +444,42 @@ on your next Run once the panel is back — you don't have to touch the node.
   file (in-memory video, a trimmed input, a temp-folder source, an image) a
   failed-then-retried send leaves one unused file behind in
   `output/premiere_results/`. Names never collide, so nothing is overwritten.
+
+### Send to Premiere timeline (right-click)
+
+> **Plugin: required.** Not a node: a menu entry on every video ComfyUI shows.
+
+Right-click a video and choose **Send to Premiere timeline**:
+
+- on a **node** (Save Video, Load Video, Video Combine, …);
+- in the **assets panel**, Generated or Imported, and in the **job history**
+  (also under the "…" button). Select several to send them all;
+- in the **full-size viewer**.
+
+The clip is imported into the "ComfyUI Results" bin and placed at the playhead,
+on the topmost video track and the first free audio track. The playhead moves to
+its end, so the next one lands after it.
+
+**It never replaces anything.** If there is already a clip in that spot, yours
+stays in the bin and ComfyUI tells you why. Move the playhead or add an empty
+video track and send again. (The Send to Premiere node's `insert_at_playhead` is
+different: it overwrites.)
+
+**Good to know.**
+
+- The message in ComfyUI is Premiere's own answer, not just "sent".
+- The files are linked, not copied. Deleting one from ComfyUI's output folder
+  takes the clip offline in Premiere.
+- With a long selection, only the cards near the visible ones are sent; the entry
+  then reads "Send N clips in view".
+- WebM is offered, but Premiere may refuse to import it.
+- Clips outside ComfyUI's own folders (VideoHelperSuite's *Load Video (Path)*)
+  are not offered.
+- The placement has not been confirmed in a live Premiere session yet
+  ([SPIKES.md](docs/SPIKES.md), S8).
+
+After updating, restart ComfyUI, refresh the browser **and reload the panel** in
+the UXP Developer Tool. An older panel only imports into the bin.
 
 ### Frame from Premiere
 
