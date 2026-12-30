@@ -19,6 +19,8 @@ import { basename, postJson, toast, warn } from './api.js'
 import { refFromDragData, refFromVideo, refsFromNode, uniqueRefs } from './media_refs.js'
 
 const INJECTED = 'data-cprb-send'
+/** The sibling Photoshop pack's mark: never copy its entry as a model. */
+const SIBLING_INJECTED = 'data-cpsb-entry'
 const CARD = '[data-asset-id], [data-job-id], [draggable="true"]'
 const NODE = '[data-node-id]'
 
@@ -186,6 +188,7 @@ function addToMenu(menu, label, action) {
   const entries = [...menu.querySelectorAll('[role="menuitem"]')]
   const model = entries.find(
     (el) =>
+      !el.hasAttribute(SIBLING_INJECTED) &&
       !el.hasAttribute('data-disabled') &&
       el.getAttribute('aria-disabled') !== 'true' &&
       !el.hasAttribute('aria-haspopup')
