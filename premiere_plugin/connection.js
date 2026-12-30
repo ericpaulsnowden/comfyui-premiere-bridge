@@ -386,7 +386,12 @@ class CprbConnection {
 
   _onOpen() {
     try {
-      this.send({ type: 'hello', plugin_version: cprbPluginVersion() });
+      this.send({
+        type: 'hello',
+        plugin_version: cprbPluginVersion(),
+        // PROTOCOL.md §10.7: this panel honours `placement` and reports back.
+        features: ['quick_send']
+      });
     } catch (error) {
       logDebug(`failed to send hello: ${error && error.message ? error.message : error}`);
     }
@@ -429,7 +434,15 @@ class CprbConnection {
         bad('pr_result arrived but the import recipe is not loaded');
         return;
       }
-      const result = handler(msg);
+      let result = handler(msg);
+      if (msg.request_id && result && typeof result.then === 'function') {
+        // Someone in ComfyUI is waiting to hear how this went (§10.7).
+        result = result.then((outcome) => this.send({
+          type: 'pr_result_done',
+          request_id: msg.request_id,
+          ...outcome
+        }));
+      }
       if (result && typeof result.catch === 'function') {
         // The recipe queue catches its own errors; this is belt-and-braces
         // so a rejected handler can never surface as an unhandled rejection.

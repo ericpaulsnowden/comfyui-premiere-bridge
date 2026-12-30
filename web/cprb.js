@@ -4,10 +4,10 @@
  * (Browse… and Open folder, the same pair on both PremiereLoadTimeline/
  * PremiereSaveTimeline nodes since 2026-07-20), attached from
  * `nodeCreated`; everything else
- * is the About badge, the version-mismatch settings section, and the two
+ * is the About badge, the version-mismatch settings section, the two
  * websocket-event relays registered in `setup()` (§10.6's send-to-Premiere
  * toasts and §11's export_ready → source-node relay), matching the cpsb
- * pattern.
+ * pattern, and §10.7's "Send to Premiere timeline" menu entries.
  */
 
 import { app } from '../../scripts/app.js'
@@ -16,6 +16,7 @@ import { SETTINGS, initSettings } from './cprb/settings.js'
 import { attachNodeUi, migrateSegmentSocketNames } from './cprb/nodes.js'
 import { initSendResultToasts } from './cprb/send_result.js'
 import { initPremiereSourceRelay } from './cprb/premiere_source.js'
+import { initSendMedia, nodeMenuItems } from './cprb/send_media.js'
 
 const REPO_URL = 'https://github.com/ericpaulsnowden/comfyui-premiere-bridge'
 
@@ -53,6 +54,17 @@ app.registerExtension({
     } catch (error) {
       warn('initPremiereSourceRelay failed', error)
     }
+    // "Send to Premiere timeline" on videos outside the graph (§10.7).
+    try {
+      initSendMedia()
+    } catch (error) {
+      warn('initSendMedia failed', error)
+    }
+  },
+
+  /** "Send to Premiere timeline" on a node showing a video (§10.7). */
+  getNodeMenuItems(node) {
+    return nodeMenuItems(node)
   },
 
   /**

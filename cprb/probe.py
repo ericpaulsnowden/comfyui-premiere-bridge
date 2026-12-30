@@ -57,6 +57,7 @@ class MediaInfo:
             ``round(seconds * sequence_fps)`` sequence frames" self-
             consistent for a clip cut at the SEQUENCE's own fps (no drift
             purely from how duration was rounded here).
+        has_audio: Whether the file carries at least one audio stream.
     """
 
     frames: int
@@ -64,6 +65,7 @@ class MediaInfo:
     width: int
     height: int
     duration_seconds: float
+    has_audio: bool = False
 
 
 def _duration_seconds_from_container(
@@ -151,6 +153,7 @@ def probe_media(path: str) -> MediaInfo:
             width=width,
             height=height,
             duration_seconds=frames / fps,
+            has_audio=bool(container.streams.audio),
         )
     finally:
         container.close()

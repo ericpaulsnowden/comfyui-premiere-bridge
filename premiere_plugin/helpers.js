@@ -162,6 +162,30 @@ async function collectClips(pr, project, cap) {
   return clips;
 }
 
+/** Adobe's own ticks-per-second constant (uxp-premiere-pro-samples
+ * sequence.ts: `const ticksPerSec = 254016000000;`). Only used to DERIVE
+ * seconds when a TickTime's `.seconds` is unreadable -- `.seconds` is the
+ * proven primary. */
+const CPRB_TICKS_PER_SECOND = 254016000000;
+
+/** Seconds from a TickTime: `.seconds` (PROVEN) first, otherwise derived
+ * from ticks via Adobe's own ticks-per-second constant. null when neither
+ * is readable -- callers must treat that as a hard failure rather than
+ * silently sending 0. */
+function cprbTickSeconds(tickTime) {
+  if (!tickTime) return null;
+  try {
+    const seconds = Number(tickTime.seconds);
+    if (Number.isFinite(seconds)) return seconds;
+  } catch (_) { /* fall through */ }
+  try {
+    const raw = tickTime.ticksNumber !== undefined ? tickTime.ticksNumber : tickTime.ticks;
+    const ticks = Number(raw);
+    if (Number.isFinite(ticks)) return ticks / CPRB_TICKS_PER_SECOND;
+  } catch (_) { /* nothing readable */ }
+  return null;
+}
+
 /** The premierepro module, required lazily inside each caller so a require
  * failure is a logged line, not a dead panel (M0-proven posture). */
 function ppro() {

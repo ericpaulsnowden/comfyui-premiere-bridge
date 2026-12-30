@@ -883,6 +883,98 @@ async function cprbCountClipsOnTrack(pr, sequence, index) {
   }
 }
 
+/** Two cuts that touch share a boundary; this keeps float seconds from
+ * reading that as an overlap. Far below one frame at any rate. */
+const CPRB_SPAN_EPSILON_SECONDS = 0.001;
+
+/**
+ * The clips on `track` that overlap [start, end) in sequence seconds.
+ * @returns {Promise<Array<{start: number, end: number}>|null>} null when the
+ *   track cannot be read, which callers must not take for "empty".
+ */
+async function cprbClipsInSpan(pr, track, start, end) {
+  try {
+    const items = await track.getTrackItems(pr.Constants.TrackItemType.CLIP, false);
+    const found = [];
+    for (const item of items) {
+      const itemStart = cprbTickSeconds(await item.getStartTime());
+      const itemEnd = cprbTickSeconds(await item.getEndTime());
+      if (itemStart === null || itemEnd === null) return null;
+      if (itemStart < end - CPRB_SPAN_EPSILON_SECONDS && itemEnd > start + CPRB_SPAN_EPSILON_SECONDS) {
+        found.push({ start: itemStart, end: itemEnd });
+      }
+    }
+    return found;
+  } catch (error) {
+    logDebug(`insert: could not read a track's clips: ${cprbErrMsg(error)}`);
+    return null;
+  }
+}
+
+/**
+ * Where a `placement: "free_tracks"` clip may go without replacing anything
+ * (PROTOCOL.md §10.7): the topmost video track if it is free for the clip's
+ * whole length, and the lowest audio track that is. The proven insert always
+ * overwrites A1, which on most edits is the dialogue.
+ *
+ * VERIFY(spike-S8): getStartTime/getEndTime/getAudioTrack(Count) are Adobe-documented
+ * but not yet run live by this panel. If they cannot be read, the clip stays
+ * in the bin: a guess here would overwrite the user's edit.
+ * @returns {Promise<{audioTrackIndex: number}|{blocked: string}>}
+ */
+async function cprbFindFreeTracks(pr, sequence, videoTrackIndex, position, msg) {
+  const start = cprbTickSeconds(position);
+  if (start === null) return { blocked: 'The playhead position could not be read.' };
+  const duration = Number(msg.duration_seconds) || 0;
+  // Unknown length: at least never land on top of a clip under the playhead.
+  const end = start + Math.max(duration, 0.01);
+
+  const onVideo = await cprbClipsInSpan(pr, await sequence.getVideoTrack(videoTrackIndex), start, end);
+  if (onVideo === null) return { blocked: 'The clips on the timeline could not be read.' };
+  if (onVideo.length) {
+    return {
+      blocked: `V${videoTrackIndex + 1} already has a clip there. Move the playhead or add a video track.`
+    };
+  }
+  if (msg.has_audio === false) return { audioTrackIndex: 0 };
+
+  let unreadable = false;
+  const audioTrackCount = await sequence.getAudioTrackCount();
+  for (let index = 0; index < audioTrackCount; index += 1) {
+    const onAudio = await cprbClipsInSpan(pr, await sequence.getAudioTrack(index), start, end);
+    if (onAudio === null) unreadable = true;
+    else if (!onAudio.length) return { audioTrackIndex: index };
+  }
+  return {
+    blocked: unreadable
+      ? 'The audio tracks could not be read.'
+      : 'Every audio track already has a clip there. Move the playhead or add an audio track.'
+  };
+}
+
+/**
+ * Moves the playhead to the end of the clip just placed at `position`, so the
+ * next quick send lands after it instead of on it. Best effort: if it does
+ * not move, the next send finds the track taken and stays in the bin.
+ * VERIFY(spike-S8): Sequence.setPlayerPosition is documented, not yet run live.
+ */
+async function cprbMovePlayheadPast(pr, sequence, videoTrackIndex, position) {
+  try {
+    const start = cprbTickSeconds(position);
+    const track = await sequence.getVideoTrack(videoTrackIndex);
+    const items = await track.getTrackItems(pr.Constants.TrackItemType.CLIP, false);
+    for (const item of items) {
+      const itemStart = cprbTickSeconds(await item.getStartTime());
+      if (itemStart === null || Math.abs(itemStart - start) > 0.05) continue;
+      await sequence.setPlayerPosition(await item.getEndTime());
+      return;
+    }
+    logDebug('insert: the new clip was not found on its track -- playhead left where it was');
+  } catch (error) {
+    logDebug(`insert: could not move the playhead: ${cprbErrMsg(error)}`);
+  }
+}
+
 /**
  * Overwrites the imported item onto the active sequence at the playhead, on
  * the topmost existing video track. Runs only when the message says
@@ -911,28 +1003,35 @@ async function cprbCountClipsOnTrack(pr, sequence, index) {
  * guessing an index (an overwrite onto a wrongly-guessed track destroys
  * content). Fail-soft throughout: a failure here never touches the
  * already-successful import.
+ *
+ * With `msg.placement === "free_tracks"` (a quick send, PROTOCOL.md §10.7) it
+ * only places the clip where nothing is replaced, then moves the playhead to
+ * its end. Without it (the Send to Premiere node) it overwrites, as always.
+ * @returns {Promise<{placed: boolean|null, detail: string}>} `placed` is null
+ *   when the edit was made but could not be read back.
  */
-async function insertAtPlayhead(pr, project, rawItem) {
+async function insertAtPlayhead(pr, project, rawItem, msg = {}) {
+  const freeTracksOnly = msg.placement === 'free_tracks';
   try {
     if (!rawItem) {
       log('insert: no raw ProjectItem handle recovered for this import -- skipped '
         + '(the cast ClipProjectItem is rejected by createOverwriteItemAction)', 'dim');
-      return;
+      return { placed: false, detail: 'The imported clip could not be picked up for the timeline.' };
     }
     const sequence = await project.getActiveSequence();
     if (!sequence) {
       log('insert: no active sequence -- skipped (the clip is still in the bin)', 'dim');
-      return;
+      return { placed: false, detail: 'No sequence is open in Premiere.' };
     }
     const position = await sequence.getPlayerPosition();
     if (!pr.SequenceEditor || typeof pr.SequenceEditor.getEditor !== 'function') {
       log('insert: no SequenceEditor.getEditor on this build -- skipped', 'dim');
-      return;
+      return { placed: false, detail: 'This Premiere version cannot edit the timeline.' };
     }
     const editor = await pr.SequenceEditor.getEditor(sequence);
     if (!editor || typeof editor.createOverwriteItemAction !== 'function') {
       log('insert: no createOverwriteItemAction on the editor -- skipped', 'dim');
-      return;
+      return { placed: false, detail: 'This Premiere version cannot edit the timeline.' };
     }
 
     // Topmost EXISTING video track. Two readers, because only
@@ -956,9 +1055,18 @@ async function insertAtPlayhead(pr, project, rawItem) {
     }
     if (typeof trackCount !== 'number' || !(trackCount >= 1)) {
       log('insert: could not read the video track count -- skipped rather than guess a track', 'dim');
-      return;
+      return { placed: false, detail: 'The video tracks could not be read.' };
     }
     const videoTrackIndex = trackCount - 1;
+    let audioTrackIndex = 0;
+    if (freeTracksOnly) {
+      const free = await cprbFindFreeTracks(pr, sequence, videoTrackIndex, position, msg);
+      if (free.blocked) {
+        log(`insert: ${free.blocked} -- nothing replaced; the clip is in the bin`);
+        return { placed: false, detail: free.blocked };
+      }
+      audioTrackIndex = free.audioTrackIndex;
+    }
 
     const before = await cprbCountClipsOnTrack(pr, sequence, videoTrackIndex);
     let txnOk = false;
@@ -967,17 +1075,17 @@ async function insertAtPlayhead(pr, project, rawItem) {
         txnOk = project.executeTransaction((compound) => {
           // Created INSIDE the lock/transaction, per the 26.3 rule.
           compound.addAction(
-            editor.createOverwriteItemAction(rawItem, position, videoTrackIndex, 0)
+            editor.createOverwriteItemAction(rawItem, position, videoTrackIndex, audioTrackIndex)
           );
         }, 'Insert ComfyUI result at playhead');
       });
     } catch (error) {
       bad(`insert failed: ${cprbErrMsg(error)} -- the clip is still in the bin`);
-      return;
+      return { placed: false, detail: `Premiere refused the edit: ${cprbErrMsg(error)}` };
     }
     if (!txnOk) {
       log('insert: the transaction returned false -- nothing added (the clip is still in the bin)', 'dim');
-      return;
+      return { placed: false, detail: 'Premiere refused the edit.' };
     }
 
     // Read-back: believe the timeline, not the return value.
@@ -986,23 +1094,27 @@ async function insertAtPlayhead(pr, project, rawItem) {
       await sleep(400); // in case the edit lands a beat later
       after = await cprbCountClipsOnTrack(pr, sequence, videoTrackIndex);
     }
+    const where = `V${videoTrackIndex + 1}`;
     if (before === null || after === null) {
       ok(`insert: placed at the playhead on V${videoTrackIndex + 1} `
         + '(clip-count read-back unavailable on this build -- check the timeline)');
-      return;
+      return { placed: null, detail: `Check ${where}: Premiere accepted the edit but it could not be read back.` };
     }
     if (after > before) {
       ok(`insert: placed at the playhead on V${videoTrackIndex + 1} `
         + `(track clip count ${before} -> ${after}; one Edit > Undo removes it)`);
-      return;
+      if (freeTracksOnly) await cprbMovePlayheadPast(pr, sequence, videoTrackIndex, position);
+      return { placed: true, detail: where };
     }
     // txnOk yet no new clip: either an exact-overlap overwrite REPLACED one
     // (count legitimately unchanged) or a silent no-op. Say so honestly.
     log(`insert: the transaction succeeded but V${videoTrackIndex + 1}'s clip count stayed `
       + `${before} -- it either replaced an exactly-overlapping clip or did nothing; `
       + 'check the timeline', 'dim');
+    return { placed: null, detail: `Check ${where}: Premiere accepted the edit but no new clip showed up.` };
   } catch (error) {
     log(`insert failed (${cprbErrMsg(error)}) -- import unaffected`, 'dim');
+    return { placed: false, detail: cprbErrMsg(error) };
   }
 }
 
@@ -1014,13 +1126,15 @@ async function insertAtPlayhead(pr, project, rawItem) {
  * or the specific failure); degraded steps add dim detail lines. (A
  * successful insert adds one more headline.) Per-step errors are
  * contained -- a failed stamp/color/insert never undoes a successful import.
+ * @returns {Promise<{status: string, detail: string}>} what happened, in
+ *   PROTOCOL.md §10.7's `pr_result_done` terms.
  */
 async function handlePrResult(pr, msg) {
   const path = cleanImportPath(msg && msg.path);
   const label = msg && msg.label ? String(msg.label) : basename(path);
   if (!path) {
     bad('pr_result with an empty path -- ignored');
-    return;
+    return { status: 'failed', detail: 'No file path was sent.' };
   }
   logDebug(`pr_result: ${path}`);
 
@@ -1029,11 +1143,11 @@ async function handlePrResult(pr, msg) {
     project = await pr.Project.getActiveProject();
   } catch (error) {
     bad(`Import failed for "${label}": ${error && error.message ? error.message : error}`);
-    return;
+    return { status: 'failed', detail: cprbErrMsg(error) };
   }
   if (!project) {
     bad(`Import failed for "${label}": no project is open in Premiere`);
-    return;
+    return { status: 'failed', detail: 'No project is open in Premiere.' };
   }
 
   const binName =
@@ -1051,11 +1165,14 @@ async function handlePrResult(pr, msg) {
   const outcome = await importIntoBin(pr, project, bin, path);
   if (!outcome.imported) {
     bad(`Import failed: ${label} (${outcome.detail || 'see the lines above'})`);
-    return;
+    return {
+      status: 'failed',
+      detail: 'Premiere could not import this file. It may not support the format.'
+    };
   }
   if (outcome.where === 'missing') {
     bad(`Import reported success but "${label}" is nowhere in the project -- is ${path} visible on this machine?`);
-    return;
+    return { status: 'failed', detail: 'Premiere reported an import, but the clip is not in the project.' };
   }
   // Headline names the actual FILE too whenever the user's label differs
   // (the owner's live log said "Imported: test image" for 1.m4v -- correct,
@@ -1065,7 +1182,7 @@ async function handlePrResult(pr, msg) {
 
   if (!outcome.item) {
     logDebug('no item handle recovered -- skipping tag/color/insert');
-    return;
+    return { status: 'bin', detail: 'The imported clip could not be picked up for the timeline.' };
   }
   await stampProperties(pr, project, outcome.item, {
     label: msg.label,
@@ -1075,8 +1192,11 @@ async function handlePrResult(pr, msg) {
   if (msg.insert_at_playhead === true) {
     // RAW ProjectItem only -- createOverwriteItemAction rejects the cast
     // ClipProjectItem wrapper (proven 2026-07-25; see insertAtPlayhead).
-    await insertAtPlayhead(pr, project, outcome.raw || null);
+    const insert = await insertAtPlayhead(pr, project, outcome.raw || null, msg);
+    const status = insert.placed === null ? 'unconfirmed' : insert.placed ? 'timeline' : 'bin';
+    return { status, detail: insert.detail };
   }
+  return { status: 'bin', detail: '' };
 }
 
 /* ----------------------- global entry (queued) ------------------------ */
@@ -1087,14 +1207,15 @@ let cprbResultQueue = Promise.resolve();
 
 /**
  * THE global entry point connection.js dispatches `pr_result` messages to.
- * Returns the queued promise (already error-contained) so callers may await
- * or fire-and-forget.
+ * Returns the queued promise of handlePrResult's outcome (already
+ * error-contained) so callers may await or fire-and-forget.
  */
 function cprbHandleResult(msg) {
   cprbResultQueue = cprbResultQueue
     .then(() => handlePrResult(ppro(), msg))
     .catch((error) => {
       bad(`Import failed for "${(msg && (msg.label || msg.path)) || 'result'}": ${error && error.message ? error.message : error}`);
+      return { status: 'failed', detail: cprbErrMsg(error) };
     });
   return cprbResultQueue;
 }

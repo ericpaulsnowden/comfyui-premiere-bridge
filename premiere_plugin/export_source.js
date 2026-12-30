@@ -45,12 +45,6 @@
  */
 'use strict';
 
-/** Adobe's own ticks-per-second constant (uxp-premiere-pro-samples
- * sequence.ts: `const ticksPerSec = 254016000000;`). Only used to DERIVE
- * seconds when a TickTime's `.seconds` is unreadable -- `.seconds` is the
- * proven primary. */
-const CPRB_TICKS_PER_SECOND = 254016000000;
-
 /** Retry/poll budget for confirming an exported still landed on disk.
  * RESEARCH A ground truth from a shipping plugin doing this exact job:
  * `exportSequenceFrame` "can return before the file is on disk" AND
@@ -240,24 +234,6 @@ async function cprbDisplayName(object) {
     }
   } catch (_) { /* no readable name */ }
   return '';
-}
-
-/** Seconds from a TickTime: `.seconds` (PROVEN) first, otherwise derived
- * from ticks via Adobe's own ticks-per-second constant. null when neither
- * is readable -- callers must treat that as a hard failure rather than
- * silently sending 0. */
-function cprbTickSeconds(tickTime) {
-  if (!tickTime) return null;
-  try {
-    const seconds = Number(tickTime.seconds);
-    if (Number.isFinite(seconds)) return seconds;
-  } catch (_) { /* fall through */ }
-  try {
-    const raw = tickTime.ticksNumber !== undefined ? tickTime.ticksNumber : tickTime.ticks;
-    const ticks = Number(raw);
-    if (Number.isFinite(ticks)) return ticks / CPRB_TICKS_PER_SECOND;
-  } catch (_) { /* nothing readable */ }
-  return null;
 }
 
 /** A TickTime's ticks as the STRING the protocol carries (PROVEN: `.ticks`

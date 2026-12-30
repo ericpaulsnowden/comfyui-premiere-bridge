@@ -380,6 +380,7 @@ one such thread until then.
 | `GET /cprb/fs/list?dir=&ext=` | **loopback-only** (`FS_LIST_LOCAL_ONLY=True`). Conforms to the cross-pack **`../../STANDARD-fs-browse.md`** contract (shared with cpsb + epsnodes; v0.5.1). Empty/missing `dir` ⇒ `output_dir`. `dir="ROOTS"` ⇒ the labeled top level: **"ComfyUI Output"** + **"Home"** + platform tail (Windows drives `C:\`/`D:\`/`U:\`…, or macOS `/Volumes/*`). `ext` = a comma-separated allowlist (default `.xml`; case-insensitive). → `{"dir", "parent" (abs / "ROOTS" / null), "sep", "dirs":[{name}], "files":[{name,size,mtime}], "truncated"}` — **names-only** entries (client joins with `dir`+`sep`; ROOTS entries also carry an absolute `path`), case-insensitively sorted, dotfiles + stat-failures skipped, 500-entry cap ⇒ `truncated:true`. A directory at a drive root reports `parent:"ROOTS"` so the picker can climb to the top level (the 2026-07-19 "stuck at top of C:\" fix), and so does POSIX `/` (v0.16.6; it reported `null`, a dead end once entered); a UNC path lists normally, its share root `parent:null`; non-absolute `dir` (other than `ROOTS`) ⇒ 400; unreadable ⇒ 400 |
 | `POST /cprb/open_folder` `{"path"}` | **loopback-only.** Reveals *path* in the OS file manager ON THE SERVER MACHINE (Explorer/Finder): a file reveals its parent folder, a directory reveals itself. Missing ⇒ 404; spawn failure ⇒ 500; `{"ok": true}` |
 | `GET /cprb/timeline_dir?sequence_name=&output_dir=` | **loopback-only** (2026-08-08 — an absolute `output_dir` makes the `exists` probe read host filesystem state at an arbitrary client path, the exact §7.1 territory; the route's only frontend caller, Save's "Open folder", is itself hidden for remote viewers). `{"dir": <abs>, "exists": bool\|null}` — the §2 output folder this `sequence_name` resolves to, computed server-side so the frontend never re-implements `sanitize_name` (`exists: null` = the probe timed out, see the 5 s bound above). `output_dir` (2026-07-20, §3.2) is optional and mirrors the node's own widget of the same name — passing it resolves the SAME effective folder `PremiereSaveTimeline` would write to with that override; omitted/blank behaves exactly as before it existed. Never 400s on a non-absolute `output_dir` — it is silently treated as blank (the node is the one that surfaces the "rejected" warning; this route only ever mirrors what the node would actually do) |
+| `POST /cprb/send_media` `{"items": [{filename, subfolder, type}]}` | §10.7's quick send. Not loopback-only: it accepts no path, only ComfyUI's own media references |
 | `GET /cprb/ws` | websocket upgrade — the Tier 2 plugin connection. Not JSON-in/JSON-out like the rows above; the full message contract lives in §10 |
 
 **§7.3 Frontend.** `web/cprb.js`: one
@@ -432,6 +433,7 @@ versions (mismatch = pulled-but-not-restarted; cpsb pattern), plus:
   paste configures the node first and re-attaches its wires one by one after,
   so no socket may go away in between. Verify against the frontend build ComfyUI 0.28.1
   actually ships, not just the dev rig's.
+- **"Send to Premiere timeline"** on every video ComfyUI shows — §10.7.
 - Node class ids and widget names are untouched by all of this: the
   buttons are frontend affordances over the SAME `file_path` /
   `sequence_name` widgets, so API-driven and remote use are unaffected.
@@ -553,9 +555,10 @@ bin"). Everything else — frame export, progress, keepalive — is M2+.
 
 | Message | Fields | Server behavior |
 |---|---|---|
-| `hello` | `plugin_version` | records it; replies **`hello_ack`** (server → plugin) carrying `server_version` (= `cprb/version.py`) |
+| `hello` | `plugin_version`; optional `features`, a list of strings (§10.7 defines `quick_send`) | records them; replies **`hello_ack`** (server → plugin) carrying `server_version` (= `cprb/version.py`) |
 | `ready` | — | marks the connection READY; only a ready connection receives §10.3 pushes |
 | `pong` | — | accepted and ignored: M1 sends no pings (a server-side keepalive/staleness loop is a noted future hardening item — cpsb runs one), but accepting `pong` now means adding it later needs no plugin change |
+| `pr_result_done` | `request_id`, `status`, `detail` | §10.7: answers the quick send waiting on that `request_id`; ignored if none is |
 | anything else | — | logged at debug and ignored — never a disconnect (§8's additive-only stability rule applies to this surface too) |
 
 Non-JSON frames are logged and ignored. The server never disconnects a
@@ -575,6 +578,10 @@ once per resolved file:
 | `color_label` | ALWAYS present; the widget's choice (since v0.9.2), sent as `""` for `Default` — the plugin skips absent/EMPTY values |
 | `insert_at_playhead` | ALWAYS present; the widget's boolean (since v0.9.3) — `false` means the plugin skips the sequence drop |
 | `sent_ts` | server Unix time the push was sent (float seconds) |
+
+A quick send adds `request_id`, `placement`, `duration_seconds` and
+`has_audio` (§10.7). The node never sends them, and without them the panel
+behaves exactly as described here.
 
 Delivery contract: `push_result` is called on ComfyUI's prompt WORKER
 thread and is bounded — the cross-thread send onto the server's event loop
@@ -760,6 +767,60 @@ painted on the node that did the work; the toast is the glanceable extra.
 carrying the full path, because the user's next action is to import that
 file by hand. Failure to emit or render is swallowed: a UI notification
 never fails a finished run.
+
+### §10.7 Quick send: any video on the page → the timeline
+
+**Where it is offered.** One entry, "Send to Premiere timeline", video files
+only (`VIDEO_EXTENSIONS` in `cprb/quick_send.py`, mirrored in
+`web/cprb/media_refs.js`):
+
+- **Nodes**: ComfyUI's `getNodeMenuItems` hook, for any node showing a video.
+  ComfyUI lists hook entries below Delete, often scrolled out of view, so the
+  frontend also shows the entry first and hides the official one, which still
+  does the work.
+- **Assets panel and job history** (right-click or "…"): no hook exists, so
+  the entry is inserted into ComfyUI's menu as it opens. If the markup changes
+  the entry disappears; nothing else breaks. With several cards selected it
+  sends them all, in the order shown. The panel only keeps cards near the
+  visible ones on the page, so when some of a selection is missing the label
+  says "N clips in view".
+- **Any other video** (lightbox, asset details): a small menu of our own, only
+  where nothing else handled the right-click. Shift + right-click keeps the
+  browser's menu.
+
+The file is named by the URL the video plays. ComfyUI's drag payload also has
+a `type`, but it calls an input clip listed among a job's outputs an output,
+so it is only used when no URL names the file.
+
+**Request.** `POST /cprb/send_media`, 1–50 items. Each must resolve to an
+existing video inside ComfyUI's output, input or temp folder (symlinks are not
+followed for the check, like `/view`). Every item is checked before the first
+import. 400 malformed or outside, 404 missing, 503 panel not connected. A temp
+file is copied out first (§10.5's rule). Items are sent one at a time, each
+after the previous one is reported.
+
+**Response.** `{"results": [{filename, path, status, detail}], "bin_name"}`:
+
+| `status` | Meaning |
+|---|---|
+| `timeline` | on the timeline, read back; `detail` is the track |
+| `bin` | imported, not placed; `detail` says why |
+| `failed` | Premiere could not import it |
+| `unconfirmed` | handed over, but no report within 30 s, the panel left, or the edit could not be read back |
+| `not_sent` | it never reached the panel |
+
+**Placement (`placement: "free_tracks"`).** The clip goes to the playhead on
+the topmost video track and the lowest free audio track, and **never replaces
+anything**: if either is taken anywhere within the clip's length, or the tracks
+cannot be read, it stays in the bin with the reason. The playhead then moves to
+the clip's end, so repeated sends line up. This is deliberately not
+`insert_at_playhead`'s behaviour in the node (§10.5), which overwrites the
+topmost video track and A1: that is a choice made on the node, this is one click
+from a menu.
+
+**Version skew.** The panel announces `features: ["quick_send"]`. A panel that
+does not would ignore `placement` and overwrite, so it is sent
+`insert_at_playhead: false`: bin only, with a request to reload the panel.
 
 ## §11 Tier 2 — M2: Premiere → ComfyUI
 

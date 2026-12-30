@@ -181,6 +181,21 @@ calling the XML output "verified" in the README.
     range matches what the Timeline shows, plus the invariant
     `(out-in) ≈ timeline duration × speed` holding in the panel log.
 
+- [ ] **S8 — quick send placement (PROTOCOL §10.7).** Built from Adobe's
+  published types, not yet run in Premiere. If one of these reads fails the
+  clip should stay in the bin with a reason, never replace anything. On a COPY
+  of a project, with the panel reloaded:
+    - empty spot: the clip lands on the topmost track and the playhead moves to
+      its end (`Sequence.setPlayerPosition`); a second send lines up after it;
+    - dialogue on A1: it is untouched and the clip's audio goes to the next
+      free track (`getAudioTrackCount`, `getAudioTrack`, and a non-zero audio
+      index in `createOverwriteItemAction`);
+    - a clip under the playhead on the topmost track: bin only, with the reason
+      in ComfyUI (`getStartTime`/`getEndTime` on track items);
+    - a clip whose audio Premiere splits over two mono tracks: only the first
+      is checked, so the second could replace something. Find out whether it
+      can happen with ComfyUI's files.
+
 ## LIVE RESULTS
 
 - **S7-b — FRAME EXPORT PASSED (owner, 2026-07-26, panel v0.10.0, Premiere
